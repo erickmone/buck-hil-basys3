@@ -1,0 +1,27 @@
+# Resultados de síntesis / bitstreams
+*.bit
+*.fasm
+*.frames
+*.json
+*.log
+*.chipdb
+*.bba
+*.route
+build/
+# Datos grandes o locales
+plecs_data.csv
+TEK*.CSV
+captura_*.csv
+captura_*.png
+comparacion_*.png
+comparacion_formas_onda.csv
+# LaTeX
+*.aux
+*.toc
+*.out
+*.lof
+*.synctex.gz
+FPGA.pdf
+# Python
+__pycache__/
+*.pyc

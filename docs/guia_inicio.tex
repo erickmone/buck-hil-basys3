@@ -1,0 +1,862 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noquoting]{babel}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{babel,arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+% ---------- Listados con resaltado ----------
+\newcommand{\hl}{\color{red!70!black}\bfseries}% resaltado dentro de los listados: @@texto@@
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{black!5},
+  frame=single,
+  rulecolor=\color{black!25},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  upquote=true,
+  xleftmargin=0.5em,
+  xrightmargin=0.5em,
+  moredelim=**[is][\hl]{@@}{@@}
+}
+\lstdefinestyle{verilog}{
+  language=Verilog,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue!65!black}\bfseries,
+  commentstyle=\color{green!45!black}\itshape,
+  numberstyle=\tiny\color{black!50},
+  numbers=left,
+  numbersep=5pt,
+  morekeywords={localparam,signed,always,posedge,assign,wire,reg,default,function,endfunction},
+  backgroundcolor=\color{yellow!4},
+  moredelim=**[is][\hl]{@@}{@@}
+}
+\lstdefinestyle{py}{language=Python,moredelim=**[is][\hl]{@@}{@@},basicstyle=\ttfamily\footnotesize,keywordstyle=\color{blue!65!black}\bfseries,commentstyle=\color{green!45!black}\itshape}
+\lstdefinestyle{mat}{language=Matlab,moredelim=**[is][\hl]{@@}{@@},basicstyle=\ttfamily\footnotesize,keywordstyle=\color{blue!65!black}\bfseries,commentstyle=\color{green!45!black}\itshape}
+
+\newcommand{\cmd}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\ps}{\textbf{PowerShell (administrador)}}
+\newcommand{\psn}{\textbf{PowerShell (normal)}}
+\newcommand{\ub}{\textbf{Ubuntu}}
+\newcommand{\aviso}[1]{\par\smallskip\noindent\fbox{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\textbf{Atención.} #1}}\par\smallskip}
+
+% Espacio para una captura: si el archivo existe en la carpeta se inserta solo;
+% si no, se dibuja un marco vacío del alto indicado.
+% \captura{etiqueta}{alto}{archivo}{qué pegar aquí}{pie de figura}
+\newcommand{\captura}[5]{%
+\begin{figure}[htbp]\centering
+\IfFileExists{#3}{\includegraphics[width=\linewidth]{#3}}{%
+\begin{tikzpicture}
+\draw[dashed,thick,black!50,fill=black!3] (0,0) rectangle node[black!55,align=center,font=\small,text width=0.85\linewidth]{\textbf{Pegar aquí}\\[2pt]#4\\[2pt]\scriptsize(o guarda la imagen como \texttt{\detokenize{#3}} en esta carpeta)} (\linewidth,#2);
+\end{tikzpicture}}
+\caption{#5}\label{#1}
+\end{figure}}
+
+\title{Documentación del proyecto: HIL de un convertidor reductor (buck)\\en la Basys~3 con herramientas abiertas}
+\author{Erick Negrete}
+\date{20 de diciembre de 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este documento cierra la primera etapa del proyecto. Describe cómo preparar el entorno, compilar y programar la FPGA; cómo se programó el convertidor (modelo, formato numérico, temporización y bloques auxiliares) con los fragmentos de código más importantes resaltados; cómo se conectó la Basys~3 a un osciloscopio real a través del Pmod JB; y cómo se compararon el HIL, el osciloscopio y una simulación en PLECS. Incluye espacios para insertar las capturas de pantalla.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Resumen del proyecto}
+
+\begin{itemize}[nosep]
+  \item \textbf{Objetivo:} simular en tiempo real (\emph{hardware-in-the-loop}, HIL) un convertidor reductor CD-CD dentro de una FPGA, sin Vivado, para probar después un controlador externo (microcontrolador).
+  \item \textbf{Placa:} Digilent Basys~3 (Artix-7 XC7A35T-1CPG236C), reloj de 100~MHz.
+  \item \textbf{Herramientas:} openXC7 (Yosys, nextpnr-xilinx, Project X-Ray) en WSL2/Ubuntu~24.04, \cmd{openFPGALoader}, VS Code, Python (\cmd{pyserial}, \cmd{matplotlib}), MATLAB y PLECS.
+  \item \textbf{Convertidor modelado:} $V_{in}=12$~V, $L=47\,\mu$H, $C=100$ o $220\,\mu$F, $R=5\,\Omega$, resistencia del inductor $r_L=50\,\mathrm{m}\Omega$, PWM de $99.2$~kHz (periodo $10.08\,\mu$s). Interruptor y diodo ideales.
+  \item \textbf{Paso de simulación:} $\Delta t = 160$~ns (16 ciclos de reloj).
+\end{itemize}
+
+\subsection{Arquitectura}
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}[scale=0.97,transform shape,font=\small,>=Stealth,
+  blk/.style={draw,rounded corners=2pt,fill=blue!7,minimum height=1.0cm,minimum width=3.0cm,align=center,font=\footnotesize},
+  ext/.style={draw,rounded corners=2pt,fill=orange!15,minimum height=1.0cm,minimum width=2.6cm,align=center,font=\footnotesize}]
+ \draw[fill=black!3,rounded corners=4pt] (3.6,-3.4) rectangle (14.6,4.2);
+ \node[anchor=north west,font=\footnotesize\bfseries] at (3.7,4.15) {FPGA Basys 3 (\texttt{buck\_hil.v})};
+ \node[ext,minimum width=2.2cm] (pc) at (0.6,2.9) {PC (Windows)\\\texttt{hil.py}\\\texttt{scope.py}\\\texttt{hold.py}};
+ \node[blk] (uart) at (5.4,2.9) {UART RX/TX\\115200 8N1};
+ \node[blk] (dec)  at (5.4,1.0) {Decodificador\\y registros 0--10};
+ \node[blk] (pwm)  at (5.4,-1.0) {Compuerta:\\PWM interno o \texttt{gate\_ext}};
+ \node[blk] (mod)  at (9.2,1.0) {\textbf{Modelo del buck}\\$i_L,\ v_C$ (Q5.19)\\16 ciclos por paso};
+ \node[blk] (tel)  at (9.2,2.9) {Telemetría\\\texttt{AA|iL|vC|XOR}};
+ \node[blk] (cap)  at (9.2,-1.0) {Osciloscopio interno\\BRAM 1024 muestras};
+ \node[blk] (dsp)  at (13.0,2.9) {Display\\7 segmentos};
+ \node[blk] (jb)   at (13.0,0.2) {Salidas Pmod JB\\(sigma-delta)};
+ \node[ext] (mcu)  at (5.4,-4.7) {Microcontrolador\\(futuro, 3.3 V)};
+ \node[ext] (osc)  at (13.0,-4.7) {Osciloscopio real\\CH1, CH2, CH3};
+ \draw[<->,thick] (pc) -- node[above,font=\scriptsize]{USB (COM7)} (uart);
+ \draw[->] (uart) -- (dec);
+ \draw[->] (dec) -- node[above,font=\scriptsize]{coef.} (mod);
+ \draw[->] (dec) -- (pwm);
+ \draw[->] (pwm) -- (mod);
+ \draw[->] (mod) -- (tel);
+ \draw[->] (tel) -- (uart);
+ \draw[->] (mod) -- (cap);
+ \draw[->] (mod) -| (dsp);
+ \draw[->] (mod) -| (jb);
+ \draw[->] (pwm) |- (jb);
+ \draw[->,thick,dashed] (mcu) -- node[right,font=\scriptsize]{\texttt{gate\_ext} (J1)} (pwm);
+ \draw[->,thick] (jb) -- node[right,font=\scriptsize]{3 puntas} (osc);
+\end{tikzpicture}
+\caption{Bloques del diseño. Las flechas continuas son datos; la discontinua es la entrada futura del microcontrolador.}
+\end{figure}
+
+%=====================================================================
+\section{Qué es cada cosa y dónde se escribe cada comando}
+
+Cada comando solo funciona en una terminal concreta. Esta confusión fue la causa de los errores más comunes.
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lYY}
+\toprule
+Terminal & Para qué se usa & Ejemplos \\
+\midrule
+\ub\ (WSL) & Compilar y programar la FPGA & \cmd{make}, \cmd{sudo openFPGALoader} \\
+\ps & Pasar el USB entre Windows y Ubuntu & \cmd{usbipd attach}, \cmd{usbipd detach} \\
+\psn & Scripts de Python y puerto COM & \cmd{python hil.py COM7} \\
+MATLAB & Comparar las tres fuentes & \cmd{comparar_hil} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Regla de oro:} \cmd{usbipd} va en PowerShell de administrador y \cmd{sudo} va en Ubuntu. Nunca al revés.
+
+%=====================================================================
+\section{Antes de empezar}
+
+\begin{enumerate}[label=\arabic*.]
+  \item Conecta la Basys~3 con el cable micro-USB a la laptop.
+  \item Enciende la placa con el interruptor de alimentación (junto al conector USB). Debe encenderse el LED de alimentación.
+  \item Recuerda que la FPGA \textbf{pierde su programa al apagarse}. Cada vez que la apagues o desconectes hay que volver a programarla (sección~\ref{sec:programar}).
+\end{enumerate}
+
+\section{Abrir el entorno de trabajo}
+
+\subsection{Abrir Ubuntu y entrar al proyecto}
+
+Abre \emph{Ubuntu 24.04} desde el menú Inicio (o escribe \cmd{wsl -d Ubuntu-24.04} en PowerShell). Luego:
+
+\begin{lstlisting}
+cd ~/fpga/demo-projects/buck-hil-basys-3
+\end{lstlisting}
+
+Si el prompt no reconoce \cmd{make} o \cmd{yosys}, falta cargar el entorno de openXC7:
+
+\begin{lstlisting}
+source /opt/openxc7/export.sh
+\end{lstlisting}
+
+Si lo agregaste a \cmd{~/.bashrc}, esto ya ocurre solo al abrir Ubuntu.
+
+\subsection{Abrir VS Code conectado a WSL}
+
+Con Ubuntu dentro de la carpeta del proyecto:
+
+\begin{lstlisting}
+code .
+\end{lstlisting}
+
+La primera vez puede aparecer un aviso sobre \cmd{wsl.localhost}; marca \emph{Permanently allow} y pulsa \emph{Allow}. La esquina inferior izquierda de VS Code debe decir \emph{WSL: Ubuntu-24.04}.
+
+\section{Compilar el diseño}
+
+En Ubuntu, dentro de \cmd{~/fpga/demo-projects/buck-hil-basys-3}:
+
+\begin{lstlisting}
+make clean
+make
+\end{lstlisting}
+
+Resultado esperado: termina sin errores y genera \cmd{buck_hil.bit} (con guion bajo; con guion medio el programador falla). Tarda unos minutos. La frecuencia máxima que reporta nextpnr con la versión v3 es de unos 136~MHz (objetivo: 100~MHz).
+
+\textbf{Archivos del proyecto} (deben estar en esa carpeta):
+\begin{itemize}[nosep]
+  \item \cmd{buck_hil.v} --- módulo superior (modelo, UART, display, osciloscopio, salidas JB). El nombre del módulo debe ser igual a \cmd{PROJECT}.
+  \item \cmd{buck_hil.xdc} --- pines. \textbf{Cada puerto lleva su propia línea \cmd{IOSTANDARD}}: el analizador de nextpnr-xilinx no acepta comodines como \cmd{seg[*]}.
+  \item \cmd{Makefile} --- debe contener \cmd{FAMILY}, \cmd{PART}, \cmd{BOARD}, \cmd{PROJECT} y \cmd{CHIPDB}:
+\end{itemize}
+
+\begin{lstlisting}
+FAMILY  = artix7
+PART    = xc7a35tcpg236-1
+BOARD   = basys3
+PROJECT = buck_hil
+CHIPDB  = ${ARTIX7_CHIPDB}
+
+include ../openXC7.mk
+\end{lstlisting}
+
+\section{Programar la FPGA}\label{sec:programar}
+
+El USB de la placa debe pasarse de Windows a Ubuntu para programar, y devolverse a Windows para usar el puerto COM de Python.
+
+\begin{enumerate}[label=\arabic*.]
+  \item \ps: ver el \cmd{BUSID} de la placa. Cambia según el puerto USB; en la última sesión fue \cmd{3-1} (antes \cmd{2-6}):
+\begin{lstlisting}
+usbipd list
+\end{lstlisting}
+  \item \ps\ (solo la primera vez que usas ese puerto USB):
+\begin{lstlisting}
+usbipd bind --busid 3-1
+\end{lstlisting}
+  \item \ps: enganchar el USB a Ubuntu:
+\begin{lstlisting}
+usbipd attach --wsl --busid 3-1
+\end{lstlisting}
+  \item \ub: programar (el \cmd{-b basys3} es obligatorio):
+\begin{lstlisting}
+sudo openFPGALoader -b basys3 buck_hil.bit
+\end{lstlisting}
+  \item Al terminar debe encenderse el LED \emph{DONE} de la placa y el display debe mostrar \cmd{0.000}.
+  \item \ps: devolver el USB a Windows:
+\begin{lstlisting}
+usbipd detach --busid 3-1
+\end{lstlisting}
+\end{enumerate}
+
+\textbf{Dato útil:} si no cambiaste el diseño y la placa sigue encendida, no hace falta reprogramar.
+
+%=====================================================================
+\section{Cómo se programó el convertidor}\label{sec:diseno}
+
+Todo el diseño está en \cmd{buck_hil.v}. Esta sección lo explica en el orden en que está escrito. En los listados, el texto en \textcolor{red!70!black}{\textbf{rojo y negrita}} marca la línea clave.
+
+\subsection{Modelo matemático}
+
+El convertidor reductor con interruptor y diodo ideales, resistencia serie del inductor $r_L$ y carga resistiva $R$ cumple
+\begin{align}
+L\,\frac{di_L}{dt} &= d\,V_{in} - v_C - r_L\, i_L, \\
+C\,\frac{dv_C}{dt} &= i_L - \frac{v_C}{R},
+\end{align}
+donde $d\in\{0,1\}$ es el estado de la compuerta. Se discretiza con un esquema de Euler \emph{semi-implícito}: el nuevo $v_C$ usa la corriente ya actualizada. Con $\Delta t=160$~ns:
+\begin{align}
+i_L[k{+}1] &= i_L[k] + k_L\,(\bar d\,V_{in}-v_C[k]) - k_R\, i_L[k], \\
+v_C[k{+}1] &= v_C[k] + k_C\, i_L[k{+}1] - k_G\, v_C[k],
+\end{align}
+con los coeficientes
+\[
+k_L=\frac{\Delta t}{L},\qquad k_R=\frac{\Delta t\,r_L}{L},\qquad k_C=\frac{\Delta t}{C},\qquad k_G=\frac{\Delta t}{RC}.
+\]
+$\bar d$ es el promedio de la compuerta durante los 16 ciclos del paso (resolución de duty de 10~ns). En modo de conducción discontinua, si la compuerta estuvo apagada todo el paso y $i_L$ resultaría negativa, se fuerza $i_L=0$ (diodo ideal).
+
+\subsection{Formato numérico}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{llY}
+\toprule
+Dato & Formato & Detalle \\
+\midrule
+$i_L$, $v_C$, $V_{in}$ & Q5.19 con signo, 25 bits & 1 LSB $=2^{-19}\approx 1.9\,\mu$ (A o V); rango $\pm 16$. Por eso $V_{in}\le 15.9$~V y $v_C<16$~V. \\
+$k_L,k_R,k_C,k_G$ & Q0.24 sin signo, 17 bits & Máximo $131071/2^{24}\approx 7.8\times10^{-3}$. Por eso $L$ y $C$ deben ser mayores que $\approx 21\,\mu$H y $21\,\mu$F. \\
+Ejemplo & $L=47\,\mu$H & $k_L=57114$ ($=\mathrm{round}(160\,\mathrm{ns}/47\,\mu\mathrm{H}\cdot 2^{24})$). \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Un paso del modelo = 16 ciclos de reloj}
+
+Para ahorrar recursos se usa \textbf{un solo multiplicador} (25$\times$18 bits, bloque DSP) compartido en el tiempo. Un contador \cmd{s} (0 a 15) reparte las operaciones:
+
+\begin{center}
+\begin{tabular}{cl}
+\toprule
+\cmd{s} & Operación \\
+\midrule
+0  & carga $(V_{in,ef}-v_C)\times k_L$ \\
+3  & guarda $dL$; carga $i_L\times k_R$ \\
+6  & guarda $dR$; carga $v_C\times k_G$ \\
+9  & guarda $dG$; calcula $i_L+dL-dR$ \\
+10 & actualiza $i_L$ (con recorte de CCD) \\
+11 & carga $i_L\times k_C$ (ya actualizada) \\
+14 & guarda $dC$ \\
+15 & actualiza $v_C=v_C+dC-dG$; cierra el promedio de la compuerta \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+El producto se registra (\cmd{prodr}), por lo que cada resultado está disponible 3 ciclos después de cargar los operandos. El redondeo es \cmd{(p + 2^23) >>> 24}.
+
+\begin{lstlisting}[style=verilog,caption={Núcleo del modelo: la máquina de estados de 16 ciclos.}]
+always @(posedge clk) begin
+    s <= s + 4'd1;                       // 15 -> 0 por desborde
+    // promedio de la compuerta durante la ventana
+    if (s == 4'd15) begin
+        @@vin_eff  <= vin_tot >>> 4;@@      // Vin promedio (16 ciclos)
+        gate_any <= any_acc | gate;
+        vin_sum  <= 29'sd0;  any_acc <= 1'b0;
+    end else if (gate) begin
+        vin_sum <= vin_sum + vin_ext;  any_acc <= 1'b1;
+    end
+    case (s)
+        4'd0:  begin opA <= vin_eff - vC; opB <= {1'b0, kL}; end
+        4'd3:  begin dL <= rsh(prodr);  opA <= iL; opB <= {1'b0, kR}; end
+        4'd6:  begin dR <= rsh(prodr);  opA <= vC; opB <= {1'b0, kG}; end
+        4'd9:  begin dG <= rsh(prodr);  iLs <= iL + dL - dR; end
+        4'd10: if (run) @@iL <= ((!gate_any) && iLs[W-1]) ? 25'sd0 : iLs;@@
+        4'd11: begin opA <= iL;         opB <= {1'b0, kC}; end
+        4'd14: dC <= rsh(prodr);
+        4'd15: if (run) @@vC <= vC + dC - dG;@@
+        default: ;
+    endcase
+end
+\end{lstlisting}
+
+Observa la línea del estado 10: es el recorte del modo discontinuo. La línea del estado 15 usa $dC$ (calculada con la $i_L$ nueva) y $dG$ (calculada con la $v_C$ vieja), que es lo que hace al esquema semi-implícito.
+
+\subsection{La compuerta: PWM interno o pin externo}
+
+El PWM interno es un contador \cmd{pwm_cnt} que cuenta hasta \cmd{pwm_period}$-1$; la compuerta está en alto mientras \cmd{pwm_cnt < duty}. Con el bit 2 del registro CTRL se cambia a la entrada \cmd{gate_ext} (pin J1, Pmod JA pin 1), sincronizada con dos flip-flops, para que un microcontrolador mande la compuerta.
+
+\begin{lstlisting}[style=verilog]
+wire gate_int = (pwm_cnt < duty);
+...
+always @(posedge clk) ext_sync <= {ext_sync[0], gate_ext};   // anti-metaestabilidad
+wire gate = @@ext_sel ? ext_sync[1] : gate_int;@@
+\end{lstlisting}
+
+\aviso{El periodo del PWM debe ser múltiplo de 16 ciclos (por defecto 1008 $\Rightarrow$ 99.2~kHz). Si no, el paso de 16 ciclos no divide al periodo y el error en conducción discontinua sube a $\approx 1$\,\%. El duty se redondea a ciclos de reloj: 0.6 $\Rightarrow$ 605/1008 $=0.6002$.}
+
+\subsection{UART y registros}
+
+\begin{itemize}[nosep]
+  \item \cmd{uart_rx} y \cmd{uart_tx}: 115200 baudios, 8N1, \cmd{CLKS_PER_BIT=868} a 100~MHz. La entrada \cmd{rx} se sincroniza con dos flip-flops.
+  \item Un decodificador recibe comandos de 6 bytes \cmd{A5 | addr | d3 d2 d1 d0} y genera un pulso \cmd{wr_en} con \cmd{wr_addr} y \cmd{wr_data}.
+  \item Un bloque \cmd{case (wr_addr)} guarda el dato en el registro (tabla de la sección~\ref{sec:regs}).
+  \item Dos emisores (telemetría y volcado del osciloscopio) comparten la misma \cmd{uart_tx} mediante \cmd{tx_start = ts_t | ts_d}.
+\end{itemize}
+
+\subsection{Telemetría}
+
+Cada \cmd{stream_period}$\times 10\,\mu$s (por defecto 2~ms) se captura $(i_L, v_C)$ justo al inicio de una ventana del modelo y se envían 10 bytes: \cmd{AA}, 4 bytes de $i_L$, 4 bytes de $v_C$ y el XOR de los 8 bytes de datos. Esto da promedios, no el rizo: 2~ms son 200 periodos del PWM.
+
+\subsection{Osciloscopio interno}
+
+Un buffer circular en BRAM de 1024 palabras de 33 bits \cmd{\{iL[24:9], vC[24:9], gate\}} (16 bits $\approx$ 1~mV de resolución) guarda una muestra cada \cmd{CAP_DECIM} ventanas de 160~ns. La captura se \textbf{arma} escribiendo el registro CAP\_CTRL y se \textbf{dispara} cuando llega una escritura a DUTY, VIN o KG; se guardan 128 muestras previas y 896 posteriores. Después se vuelca por UART: \cmd{CC | 1024 x 5 bytes | XOR} (5122 bytes, $\approx 0.45$~s).
+
+\begin{lstlisting}[style=verilog]
+// evento de disparo: escritura de DUTY, VIN o KG por UART
+wire ev = wr_en && (wr_addr == 8'd1 || wr_addr == 8'd2 || wr_addr == 8'd6);
+...
+if (ev && cap_st == C_ARMED) @@trig_flag <= 1'b1;@@
+...
+cap_word <= @@{iL[W-1:W-16], vC[W-1:W-16], gate};@@   // 16 + 16 + 1 bits
+\end{lstlisting}
+
+La máquina de volcado (\cmd{D\_IDLE}$\to$\cmd{D\_HDR}$\to$\cmd{D\_WAIT}$\to$\cmd{D\_LATCH}$\to$\cmd{D\_SEND}$\to$\cmd{D\_CHK}) empieza en \cmd{wr_ptr} (la muestra más antigua) y por eso el disparo cae siempre en el índice 128 del archivo.
+
+\subsection{Display de 7 segmentos}
+
+El promedio de $v_C$ se obtiene con un filtro exponencial ($\tau\approx 10$~ms): en cada ventana, \cmd{avg_ext += (vC_ext - avg_ext) >>> 16}. El valor se convierte a milivolts con desplazamientos y sumas (sin multiplicador), a BCD con el algoritmo \emph{double dabble}, y se multiplexan 4 dígitos (cada uno a $\approx 760$~Hz). Con $v_C<10$~V se muestra \cmd{d.ddd}; con $v_C\ge 10$~V, \cmd{dd.dd}.
+
+\begin{lstlisting}[style=verilog]
+always @(posedge clk)
+    if (s == 4'd0) @@avg_ext <= avg_ext + (avg_diff >>> 16);@@   // EMA de vC
+\end{lstlisting}
+
+\subsection{Salidas para osciloscopio real (Pmod JB)}\label{sec:jb}
+
+Para ver las señales en un osciloscopio sin comprar un convertidor digital-analógico, el diseño saca por cuatro pines del Pmod JB:
+
+\begin{center}
+\begin{tabularx}{\textwidth}{clYl}
+\toprule
+Pin Pmod & Pin FPGA & Señal & Escala \\
+\midrule
+JB1 & A14 & \textbf{Compuerta} (0/3.3 V) & directo \\
+JB2 & A16 & \textbf{$i_L$}, sigma-delta de 1 bit & $1.65$~V/A (0~A $\to$ 0~V; 2~A $\to$ 3.3~V; recorta a 2~A) \\
+JB3 & B15 & \textbf{Rizo de $v_C$} (CA), sigma-delta & $1.65$~V $+\,106\,(v_C-\overline{v_C})$; recorta en $\pm15.6$~mV \\
+JB4 & B16 & \textbf{Sync}: pulso de 160~ns al inicio del periodo PWM & directo \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Un modulador sigma-delta de primer orden convierte un número de 16 bits en un tren de pulsos cuya densidad de unos es proporcional al número; un filtro pasa-bajas (RC) lo vuelve voltaje.
+
+\begin{lstlisting}[style=verilog]
+reg [16:0] sd_i = 17'd0, sd_v = 17'd0;
+always @(posedge clk) begin
+    sd_i <= {1'b0, sd_i[15:0]} + {1'b0, sc_il};      // acumulador de 16 bits + acarreo
+    sd_v <= {1'b0, sd_v[15:0]} + {1'b0, sc_vc};
+end
+assign jb = {(pwm_cnt < 16'd16), @@sd_v[16], sd_i[16]@@, gate};   // sync, vC, iL, gate
+\end{lstlisting}
+
+En el código: $\texttt{sc\_il}=\texttt{iL[19:4]}$ (por eso 2~A llenan los 16 bits) y $\texttt{sc\_vc}=32768+2^{21}(v_C-\overline{v_C})$, con $v_C$ en volts. La densidad de unos de JB3 es entonces $0.5+32\,(v_C-\overline{v_C})$, que en el pin son $32\times 3.3\approx 106$~V/V sobre 1.65~V.
+
+\aviso{Sin filtro RC, el osciloscopio ve una banda difusa; su medición \emph{Mean} sí da el valor correcto. Con las puntas en 1$\times$ la capacitancia del cable ya filtra algo, y el resto lo hace el filtro digital de \cmd{comparar_hil.m} (sección~\ref{sec:matlab}).}
+
+\subsection{Reglas de diseño que conviene recordar}
+
+\begin{itemize}[nosep]
+  \item Periodo del PWM múltiplo de 16 ciclos.
+  \item $L > 21\,\mu$H, $C > 21\,\mu$F (aprox.); $V_{in}\le 15.9$~V; $v_C < 16$~V.
+  \item $r_L$ fija en 50~m$\Omega$ en los scripts.
+  \item Interruptor y diodo ideales (sin caída de voltaje ni $R_{on}$).
+  \item La compuerta externa debe ser de 3.3~V con GND común; si es asíncrona al reloj, revisa el error en modo discontinuo.
+\end{itemize}
+
+%=====================================================================
+\section{Scripts de Python y MATLAB}\label{sec:python}
+
+\subsection{Preparación (una sola vez)}
+
+En \psn:
+
+\begin{lstlisting}
+pip install pyserial matplotlib
+\end{lstlisting}
+
+Los archivos \cmd{hil.py}, \cmd{scope.py} y \cmd{hold.py} van en la misma carpeta de Windows (por ejemplo \cmd{C:\Users\Erick Negrete\Desktop\HIL - Basys3}). El puerto de la placa se ve en el Administrador de dispositivos, en \emph{Puertos (COM y LPT)}; ha sido \cmd{COM7}. \textbf{Solo un programa puede abrir el COM a la vez}: cierra \cmd{hold.py} antes de lanzar \cmd{scope.py}.
+
+\subsection{\texttt{hil.py}: barrido de promedios}
+
+\begin{lstlisting}
+python hil.py COM7
+\end{lstlisting}
+
+Barre el duty de 0.2 a 0.6 y hace un escalón de carga. Al terminar \textbf{detiene el convertidor} (duty 0, run apagado): por eso las señales del Pmod JB desaparecen. Resultados validados ($R=5\,\Omega$, $V_{in}=12$~V, $L=47\,\mu$H, $C=100\,\mu$F):
+
+\begin{center}
+\begin{tabular}{ccc}
+\toprule
+Duty & $i_L$ [A] & $v_C$ [V] \\
+\midrule
+0.2 & 0.476 & 2.381 \\
+0.3 & 0.712 & 3.560 \\
+0.4 & 0.950 & 4.750 \\
+0.5 & 1.188 & 5.941 \\
+0.6 & 1.426 & 7.131 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{\texttt{hold.py}: dejar el convertidor funcionando}
+
+Deja el convertidor corriendo y abre un prompt \cmd{>} donde se cambian parámetros en vivo (un comando por línea):
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Comando & Efecto \\
+\midrule
+\cmd{d 0.5} & duty \\
+\cmd{r 2.5} & carga en ohms \\
+\cmd{v 9} & $V_{in}$ en volts \\
+\cmd{l 100} & inductancia en $\mu$H \\
+\cmd{c 220} & capacitancia en $\mu$F \\
+\cmd{q} & salir \emph{dejando} el convertidor corriendo \\
+\cmd{stop} & detener (duty 0, run apagado) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{\texttt{scope.py}: osciloscopio interno}
+
+\begin{lstlisting}
+python scope.py COM7 ripple
+python scope.py COM7 dcm
+python scope.py COM7 duty
+python scope.py COM7 load
+\end{lstlisting}
+
+Opciones: \cmd{--L} ($\mu$H), \cmd{--C} ($\mu$F), \cmd{--R} ($\Omega$), \cmd{--duty}, \cmd{--vin} (V) y \cmd{--tag} (texto para el nombre del archivo). Ejemplo, la prueba usada para comparar con PLECS y el osciloscopio:
+
+\begin{lstlisting}
+python scope.py COM7 ripple --vin 12 --L 47 --C 220 --R 5 --duty 0.6 --tag mi_prueba
+\end{lstlisting}
+
+Guarda \cmd{captura_ripple_mi_prueba.csv} (columnas \cmd{t_s,iL_A,vC_V,gate}, con $t=0$ en el disparo) y el \cmd{.png}. Al terminar \textbf{deja el convertidor corriendo} con esos parámetros, así que se pueden medir las señales en el osciloscopio real sin ejecutar nada más (cierra primero la ventana de la gráfica).
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+Caso & Qué debe verse \\
+\midrule
+\cmd{ripple} (R=5, D=0.417) & $i_L$ triangular de $\approx 0.62$~A pico a pico; $v_C$ con $\approx 8$~mV (escalonado, resolución de 1~mV) \\
+\cmd{dcm} (R=50, D=0.3) & $i_L$ llega a 0 y permanece ahí un tramo del periodo \\
+\cmd{duty} (0.3 $\to$ 0.6) & $v_C$ sube de $\approx 3.56$ a $\approx 7.13$~V con oscilación amortiguada \\
+\cmd{load} (5 $\to$ 2.5~$\Omega$) & $i_L$ sube de $\approx 1$ a $\approx 2$~A; $v_C$ cae de 4.95 a 4.90~V \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\captura{fig:scopepy}{6cm}{captura_ripple_mi_prueba.png}{Gráfica de \texttt{scope.py} (caso \texttt{ripple}, prueba D=0.6)}{Captura del osciloscopio interno de la FPGA (\texttt{scope.py ripple}): $i_L$, $v_C$ y compuerta.}
+
+\subsection{\texttt{comparar\_hil.m}: comparación en MATLAB}\label{sec:matlab}
+
+Compara $i_L$ y $v_C$ de las tres fuentes: PLECS, HIL interno (\cmd{scope.py}) y osciloscopio Tek. Solo usa MATLAB base. Se edita la función \cmd{configuracion()} y se ejecuta \cmd{comparar_hil}.
+
+\begin{lstlisting}[style=mat]
+cfg.dir     = 'C:\Users\Erick Negrete\Desktop\HIL - Basys3';
+cfg.f_scope = 'captura_ripple_mi_prueba.csv';
+cfg.f_plecs = 'plecs_data.csv';
+cfg.tek     = { 'TEK0008.CSV','TEK0009.CSV','TEK0010.CSV' };  % CH1 gate, CH2 iL, CH3 vC
+cfg.T_pwm   = 10.08e-6;    % 1008 ciclos * 10 ns
+cfg.fc_il   = 7e5;  cfg.fc_vc = 7e5;   % filtro digital (Hz)
+cfg.n_rizos = 4;           % periodos en la Figura 1
+\end{lstlisting}
+
+Qué hace, en orden:
+\begin{enumerate}[nosep]
+  \item \textbf{PLECS:} lee solo los últimos 3~MB del CSV (el archivo completo pesa más de 100~MB) y usa 20 periodos en régimen permanente.
+  \item \textbf{Tek:} los niveles de 0 y 3.3~V salen de CH1 (compuerta). CH2 y CH3 son trenes de pulsos sigma-delta, y se filtran con un Butterworth de 2.º orden de \textbf{fase cero} (equivale al RC externo). Después se escalan: $i_L = 2\,d$ y rizo de $v_C = (d-\bar d)/32$, con $d$ la densidad de unos entre 0 y 1.
+  \item \textbf{Tiempo:} el $t=0$ de cada archivo no importa. Cada fuente se alinea por el flanco de subida de la compuerta y se pliega en un periodo de 10.08~$\mu$s, promediando todos los periodos completos disponibles.
+  \item \textbf{Salidas:} tres figuras, una tabla en consola y \cmd{comparacion_formas_onda.csv}.
+\end{enumerate}
+
+\aviso{El filtro redondea las esquinas del triángulo de $i_L$ y el pico a pico medido en el osciloscopio sale menor que el real. Subir \cmd{fc} lo acerca, pero deja pasar más ruido sigma-delta. Con 700~kHz las ondulaciones residuales son de unos 30~mA.}
+
+%=====================================================================
+\section{Pruebas con el osciloscopio: tutorial de conexiones}\label{sec:tutorial}
+
+\subsection{Material}
+
+\begin{itemize}[nosep]
+  \item Osciloscopio con 3 canales (aquí, Tektronix TDS2014B) y 3 puntas en 1$\times$.
+  \item 4 cables Dupont \textbf{macho} (para insertar en el conector hembra del Pmod) y, si es posible, resistencias de $1\,\mathrm{k}\Omega$ y capacitores de $220$~pF (opcionales, para el filtro RC).
+  \item Memoria USB para guardar los CSV del osciloscopio.
+\end{itemize}
+
+\aviso{Las salidas de la FPGA son de 3.3~V y soportan pocos miliamperes. \textbf{Nunca} conectes el pin 6 (3.3~V) o el pin 5 (GND) a una señal, y no juntes dos pines contiguos con la punta. No apliques más de 3.3~V a ningún pin.}
+
+\subsection{El conector Pmod JB}
+
+Cada puerto Pmod es un conector hembra de $2\times 6$ pines. Vista frontal (como en el manual de la placa): la fila superior, de izquierda a derecha, es pin 6, 5, 4, 3, 2, 1, y la inferior pin 12, 11, 10, 9, 8, 7. Los pines 5 y 11 son GND y los pines 6 y 12 son 3.3~V. Para esta práctica solo se usan los pines 1 a 4 y el 5.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}[scale=0.97,transform shape,font=\small,>=Stealth,
+  pin/.style={draw,minimum size=1cm,inner sep=0pt,align=center,font=\scriptsize},
+  wire/.style={thick,rounded corners=3pt}]
+ % tarjeta y conector (vista frontal)
+ \draw[fill=green!25!black!10,rounded corners=3pt] (-1.0,-1.6) rectangle (6.1,2.0);
+ \node[font=\footnotesize\bfseries] at (2.5,-1.15) {Basys 3 --- Pmod JB (vista frontal)};
+ % fila superior: pines 6,5,4,3,2,1 en x=0..5
+ \node[pin,fill=red!25]    (p6) at (0.5,1.5) {\textbf{6}\\3.3 V};
+ \node[pin,fill=black!25]  (p5) at (1.5,1.5) {\textbf{5}\\GND};
+ \node[pin,fill=yellow!45] (p4) at (2.5,1.5) {\textbf{4}\\B16};
+ \node[pin,fill=yellow!45] (p3) at (3.5,1.5) {\textbf{3}\\B15};
+ \node[pin,fill=yellow!45] (p2) at (4.5,1.5) {\textbf{2}\\A16};
+ \node[pin,fill=yellow!45] (p1) at (5.5,1.5) {\textbf{1}\\A14};
+ % fila inferior: pines 12,11,10,9,8,7
+ \node[pin,fill=red!25]   at (0.5,0.5) {\textbf{12}\\3.3 V};
+ \node[pin,fill=black!25] at (1.5,0.5) {\textbf{11}\\GND};
+ \node[pin,fill=white]    at (2.5,0.5) {\textbf{10}\\C16};
+ \node[pin,fill=white]    at (3.5,0.5) {\textbf{9}\\C15};
+ \node[pin,fill=white]    at (4.5,0.5) {\textbf{8}\\A17};
+ \node[pin,fill=white]    at (5.5,0.5) {\textbf{7}\\A15};
+ % osciloscopio
+ \draw[fill=blue!6,rounded corners=4pt] (11.6,2.4) rectangle (15.2,8.0);
+ \node[font=\footnotesize\bfseries] at (13.4,7.6) {Osciloscopio};
+ \foreach \y/\n in {3.2/1,4.2/2,5.2/3,6.2/4}{
+   \draw[fill=white] (11.6,\y) circle (0.16);
+   \node[anchor=west,font=\footnotesize] at (11.85,\y) {CH\n};}
+ \draw[fill=black!70] (11.6,7.2) circle (0.16);
+ \node[anchor=west,font=\footnotesize] at (11.85,7.2) {GND (cocodrilos)};
+ % cables: el pin mas a la derecha va al nivel mas bajo para no cruzarse
+ \draw[wire,orange!80!black] (5.5,2.0) -- (5.5,3.2) -- (11.6,3.2);
+ \draw[wire,blue!70!black]   (4.5,2.0) -- (4.5,4.2) -- (11.6,4.2);
+ \draw[wire,green!50!black]  (3.5,2.0) -- (3.5,5.2) -- (11.6,5.2);
+ \draw[wire,black!45,dashed] (2.5,2.0) -- (2.5,6.2) -- (11.6,6.2);
+ \draw[wire,black]           (1.5,2.0) -- (1.5,7.2) -- (11.6,7.2);
+ % filtros RC opcionales
+ \foreach \y in {4.2,5.2}{
+   \draw[fill=white,dashed] (6.3,\y-0.2) rectangle (7.9,\y+0.2);
+   \node[font=\tiny] at (7.1,\y) {RC opcional};}
+ % rotulos
+ \node[anchor=south east,font=\scriptsize,orange!80!black] at (11.4,3.25) {JB1 $\to$ CH1: compuerta (0/3.3 V)};
+ \node[anchor=south east,font=\scriptsize,blue!70!black]   at (11.4,4.45) {JB2 $\to$ CH2: $i_L$ (1.65 V/A)};
+ \node[anchor=south east,font=\scriptsize,green!50!black]  at (11.4,5.45) {JB3 $\to$ CH3: rizo de $v_C$ (106 V/V sobre 1.65 V)};
+ \node[anchor=south east,font=\scriptsize,black!55]        at (11.4,6.45) {JB4 $\to$ CH4 (opcional): sync del PWM};
+ \node[anchor=south east,font=\scriptsize]                 at (11.4,7.45) {Pin 5 (GND) $\to$ tierra de las 3 puntas};
+\end{tikzpicture}
+\caption{Conexión del Pmod JB al osciloscopio. Entre paréntesis, la escala de cada señal. Los recuadros punteados indican dónde iría el filtro RC ($\approx 1\,\mathrm{k}\Omega$ en serie y $\approx 220$~pF a GND) si se dispone de componentes.}
+\label{fig:pmod}
+\end{figure}
+
+\captura{fig:montaje}{5.5cm}{foto_montaje.jpg}{Fotografía del montaje: Basys 3, cables en el Pmod JB y puntas del osciloscopio}{Montaje físico para medir en el Pmod JB.}
+
+\subsection{Paso a paso}
+
+\begin{enumerate}[label=\textbf{Paso \arabic*.},leftmargin=*,itemsep=4pt]
+  \item \textbf{Programa la FPGA} con \cmd{buck_hil.bit} de la versión v3 (sección~\ref{sec:programar}) y devuelve el USB a Windows con \cmd{usbipd detach}. El display debe marcar \cmd{0.000}.
+  \item \textbf{Lanza la prueba} en \psn:
+\begin{lstlisting}
+python scope.py COM7 ripple --vin 12 --L 47 --C 220 --R 5 --duty 0.6 --tag mi_prueba
+\end{lstlisting}
+  Cierra la ventana de la gráfica. Los tres LEDs (LD0, LD1, LD2) y el display (\cmd{7.131}) deben quedar encendidos, y las salidas del Pmod JB activas. Si quieres cambiar valores en vivo, usa \cmd{python hold.py COM7}.
+  \item \textbf{Conecta GND primero:} un cable macho en el pin 5 del Pmod JB y los cocodrilos de las tres puntas a ese cable.
+  \item \textbf{Conecta las señales:} un cable en cada uno de los pines 1, 2 y 3. Con puntas de gancho, engancha CH1 al pin 1 (JB1), CH2 al pin 2 (JB2) y CH3 al pin 3 (JB3). Opcionalmente CH4 al pin 4 (JB4).
+  \item \textbf{Configura el osciloscopio} (valores usados en las capturas):
+  \begin{center}
+  \begin{tabular}{ll}
+  \toprule
+  Ajuste & Valor \\
+  \midrule
+  Puntas & 1$\times$ (en el menú de cada canal también 1$\times$) \\
+  Acoplamiento & CD en CH1, CH2 y CH3 \\
+  CH1 (compuerta) & 2~V/div \\
+  CH2 ($i_L$) & 2~V/div (o 1~V/div) \\
+  CH3 (rizo de $v_C$) & 1~V/div, centrada alrededor de 1.65~V \\
+  Base de tiempo & 10~$\mu$s/div (2500 puntos, $\Delta t = 40$~ns) \\
+  Disparo & Borde, fuente CH1, flanco de subida, nivel $\approx 1.6$~V \\
+  Adquisición & Muestreo (\emph{Sample}), no Promedio \\
+  \bottomrule
+  \end{tabular}
+  \end{center}
+  Debe verse la compuerta como onda cuadrada de $\approx 6.05\,\mu$s en alto y $\approx 4.03\,\mu$s en bajo (60 \%), con periodo de $10.08\,\mu$s.
+  \item \textbf{Mediciones útiles} (Measure): \emph{Mean} en CH2 y CH3, \emph{Frequency} y \emph{Pos. Width} en CH1. Esperados para esta prueba: CH1 $\approx 99.2$~kHz y ancho positivo $\approx 6.05\,\mu$s; Mean de CH2 $\approx 2.35$~V (equivale a $1.43$~A) y Mean de CH3 $\approx 1.65$~V.
+  \item \textbf{Congela y guarda en CSV.} Pulsa RUN/STOP para congelar \emph{una sola} adquisición. Luego, en Save/Recall $\to$ Guardar forma de onda, formato CSV, guarda CH1, CH2 y CH3 (por separado, en la memoria USB). Si cambias la adquisición entre un archivo y otro, las tres señales ya no serán de la misma captura.
+  \item \textbf{Copia} \cmd{TEK*.CSV} a la carpeta del proyecto. Revisa que sean los tres canales de la misma captura (mismas 2500 muestras y mismo $t=0$ en cada encabezado).
+\end{enumerate}
+
+\captura{fig:tek}{7cm}{tek_captura.png}{Captura del osciloscopio con CH1 (compuerta), CH2 ($i_L$) y CH3 (rizo de $v_C$) y las mediciones Mean, Frecuencia y Ancho}{Pantalla del osciloscopio Tek en la prueba D=0.6 (sin filtro RC; las señales sigma-delta se ven como banda difusa).}
+
+\captura{fig:tek2}{5.5cm}{tek_captura_filtrada.png}{Segunda captura del osciloscopio (por ejemplo con el filtro RC, el modo Promedio o la base de tiempo ampliada)}{Segunda captura del osciloscopio.}
+
+\subsection{Simulación en PLECS}
+
+Para tener una referencia independiente se simuló el mismo convertidor en PLECS. Parámetros equivalentes al HIL:
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+Elemento & Valor \\
+\midrule
+Fuente CD & 12~V \\
+Interruptor (FET ideal) & $R_{on}=0$ \\
+Diodo ideal & $V_f=0$ \\
+Inductor & $47\,\mu$H, con \textbf{resistencia en serie de 0.05~$\Omega$} (es la $r_L$ del HIL) \\
+Capacitor & $220\,\mu$F \\
+Carga & $5\,\Omega$ \\
+Generador de pulsos & frecuencia $99.206\times10^{3}$~Hz (no 100~kHz: el PWM del HIL es de 1008 ciclos) y \textbf{duty 0.6002} (605/1008) \\
+Simulación & 20~ms, paso máximo $10^{-8}$~s, tolerancia relativa $10^{-6}$ \\
+Señales a exportar & corriente del inductor, voltaje del capacitor y salida del generador de pulsos \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Para comparar se miran \emph{promedios, mínimos y máximos} del rizo en régimen permanente, no los valores instantáneos del display. El Scope de PLECS exporta a CSV (\cmd{plecs_data.csv}, columnas tiempo, $i_L$, $v_C$ y pulso).
+
+\captura{fig:plecs1}{6.5cm}{plecs_esquema.png}{Esquema del circuito en PLECS con los valores del cuadro anterior}{Esquema del convertidor en PLECS.}
+
+\captura{fig:plecs2}{6.5cm}{plecs_scope.png}{Scope de PLECS ampliado sobre el rizo ($i_L$ y $v_C$)}{Resultado de la simulación en PLECS (zoom sobre unos periodos).}
+
+%=====================================================================
+\section{Resultados}
+
+\subsection{Verificaciones con el osciloscopio interno}
+
+Valores esperados del modelo bit-exacto (\cmd{buck_model.py}) para otras condiciones, con PWM de 1008 ciclos y $r_L=50\,\mathrm{m}\Omega$. Tolerancias: $\pm1$~mV en $v_C$ y $\pm0.02$~A en $i_L$. Los comandos están en \cmd{pruebas.md} del proyecto.
+
+\begin{center}
+\small
+\begin{tabular}{lcccccccc}
+\toprule
+Prueba & $V_{in}$ & $L$ & $C$ & $R$ & $D$ & $v_C$ [V] & $i_L$ prom [A] & $i_L$ pp [A] \\
+\midrule
+T1 base       & 12 & 47  & 100 & 5   & 0.417 & 4.950 & 0.990 & 0.62 \\
+T2 $V_{in}$ baja & 9  & 47  & 100 & 5   & 0.5   & 4.455 & 0.891 & 0.48 \\
+T3 $L$ grande & 12 & 100 & 100 & 5   & 0.417 & 4.951 & 0.990 & 0.29 \\
+T4 $L$ chica  & 12 & 22  & 100 & 5   & 0.417 & 4.950 & 0.990 & 1.33 \\
+T5 $C$ grande & 12 & 47  & 220 & 5   & 0.417 & 4.950 & 0.990 & 0.62 \\
+T6 $C$ chica  & 12 & 47  & 47  & 5   & 0.417 & 4.950 & 0.990 & 0.62 \\
+T7 carga alta & 12 & 47  & 100 & 2.5 & 0.417 & 4.902 & 1.961 & 0.62 \\
+T8 CCD        & 12 & 47  & 100 & 50  & 0.3   & 5.926 & 0.118 & 0.39 \\
+T9 duty alto  & 12 & 47  & 100 & 5   & 0.8   & 9.500 & 1.900 & 0.41 \\
+T10 $V_{in}$ alta & 15 & 47  & 100 & 5   & 0.4   & 5.938 & 1.188 & 0.77 \\
+T11 $V_{in}$ muy baja & 5 & 47 & 100 & 5 & 0.8 & 3.958 & 0.792 & 0.17 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Unidades: $V_{in}$ en V, $L$ en $\mu$H, $C$ en $\mu$F, $R$ en $\Omega$. Relaciones útiles: el rizo de $i_L$ es proporcional a $1/L$; el de $v_C$, a $1/C$ y al rizo de $i_L$; en conducción continua $R$ no cambia el rizo de $i_L$. En la prueba base el hardware dio 0.620~A y 8.8~mV contra 0.620~A y 8.0~mV del modelo. Con $i_L$ cerca o sobre 2~A, JB2 recorta (T7, T9).
+
+\subsection{Comparación de las tres fuentes}
+
+Prueba: $V_{in}=12$~V, $L=47\,\mu$H, $C=220\,\mu$F, $R=5\,\Omega$, $D=0.6$. Valores calculados con las capturas reales alineadas por el flanco de subida de la compuerta (filtro de 700~kHz en el osciloscopio; 20 periodos de PLECS, 31 del HIL y 8 del osciloscopio):
+
+\begin{center}
+\begin{tabular}{lcccccc}
+\toprule
+Fuente & $i_L$ prom [A] & $i_L$ mín [A] & $i_L$ máx [A] & $i_L$ pp [A] & $v_C$ pp [mV] \\
+\midrule
+PLECS & 1.426 & 1.117 & 1.734 & 0.617 & 3.54 \\
+HIL (\cmd{scope.py}) & 1.426 & 1.128 & 1.722 & 0.594 & 3.91 \\
+Osciloscopio (filtrado) & 1.437 & 1.175 & 1.700 & 0.525 & 3.53 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item El rizo de $v_C$ coincide en las tres fuentes. El del HIL se ve escalonado porque la captura interna tiene 1~mV de resolución.
+  \item La media de $i_L$ coincide en PLECS y HIL (1.426~A). El osciloscopio da $+0.010$~A de offset.
+  \item El pico a pico de $i_L$ en el osciloscopio sale menor por el filtro (redondea las esquinas) y por el ruido sigma-delta.
+  \item El periodo medido en la compuerta del osciloscopio es de $10.08\,\mu$s (99.2~kHz) y el tiempo en alto, $6.05\,\mu$s: coincide con PLECS y HIL.
+\end{itemize}
+
+\captura{fig:comp}{8.5cm}{comparacion_iL_vC.png}{Figura 1 de \texttt{comparar\_hil.m}: compuerta, $i_L$ y rizo de $v_C$ de PLECS, HIL y osciloscopio (4 periodos)}{Comparación de las tres fuentes.}
+
+\captura{fig:err}{6cm}{comparacion_error.png}{Figura de error contra PLECS generada por \texttt{comparar\_hil.m}}{Diferencia de $i_L$ y $v_C$ del HIL y del osciloscopio contra PLECS.}
+
+%=====================================================================
+\section{Apagar o cambiar de tarea}
+
+\begin{enumerate}[label=\arabic*.]
+  \item Cierra las gráficas y las terminales de Python (así se libera el puerto COM).
+  \item Si la placa quedó enganchada a Ubuntu, \ps: \cmd{usbipd detach --busid 3-1}.
+  \item Apaga la placa con el interruptor. Perderá el programa; al volver, repite desde la sección~\ref{sec:programar}.
+\end{enumerate}
+
+\section{Solución de problemas}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+Síntoma & Causa y solución \\
+\midrule
+\cmd{usbipd} no reconocido & PowerShell abierto antes de instalarlo, o no es administrador. Ábrelo de nuevo como administrador. \\
+\cmd{Sudo is disabled} & Escribiste \cmd{sudo} en PowerShell. Va en Ubuntu. \\
+\cmd{Command not found} al hacer \cmd{usbipd} & Escribiste \cmd{usbipd} en Ubuntu. Va en PowerShell. \\
+\cmd{openFPGALoader} detecta ``empty'' & Faltó \cmd{-b basys3}. \\
+\cmd{Open file FAIL} & No existe el \cmd{.bit} (la compilación falló) o escribiste \cmd{buck-hil.bit} con guion medio; es \cmd{buck_hil.bit}. \\
+No detecta ninguna placa (\cmd{unable to open ftdi device}) & No está enganchada: repite \cmd{usbipd attach}. Revisa el interruptor de la placa y el \cmd{BUSID} (cambia de puerto a puerto). \\
+\cmd{make}: ``generating chipdb for ()'' & Al \cmd{Makefile} le faltan \cmd{FAMILY} y \cmd{PART}. \\
+\cmd{make}: \cmd{port seg[3] has no IOSTANDARD} & El \cmd{.xdc} usa comodines (\cmd{seg[*]}); cada puerto necesita su línea. \\
+\cmd{make} no encuentra el módulo superior & El módulo debe llamarse igual que \cmd{PROJECT}. \\
+Python: no abre el COM & El USB sigue enganchado a Ubuntu (haz \cmd{detach}), otro programa (\cmd{hold.py}) tiene el COM abierto, o el número de COM cambió. \\
+\cmd{could not convert string to float: 'scope.py'} & Escribiste \cmd{python scope.py} dentro del prompt \cmd{>} de \cmd{hold.py}. Escribe \cmd{q} y ejecútalo en el prompt \cmd{PS C:\...>}. \\
+Python: no llegan datos & La placa no está programada, o el \cmd{.bit} no corresponde a la versión del script. \\
+Las señales del Pmod JB desaparecen & \cmd{hil.py} termina con \cmd{stop()}. Usa \cmd{scope.py} o \cmd{hold.py}, que dejan el convertidor corriendo. \\
+Volcado incompleto en \cmd{scope.py} & No hubo disparo. Debe escribirse DUTY, VIN o KG después de armar; los casos de \cmd{scope.py} ya lo hacen. \\
+Display apagado o con ruido & La placa no está programada con la versión v2 o v3. \\
+El osciloscopio muestra una banda difusa en CH2 y CH3 & Es normal: son trenes de pulsos sigma-delta. Usa \emph{Mean}, límite de ancho de banda de 20~MHz o el filtro de \cmd{comparar_hil.m}. \\
+MATLAB: \cmd{No se leyeron datos} & Revisa \cmd{cfg.dir} y los nombres. Los \cmd{TEK*.CSV} traen comas vacías al inicio de cada línea (\cmd{strsplit} necesita \cmd{CollapseDelimiters} en \cmd{false}). \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%=====================================================================
+\section{Referencia rápida}
+
+\subsection{Protocolo UART (115200 8N1)}
+
+Comando de PC a FPGA, 6 bytes: \cmd{A5 | addr | d3 d2 d1 d0}.
+
+Telemetría de FPGA a PC, 10 bytes: \cmd{AA | iL(4B) | vC(4B) | XOR}. Los valores son enteros con signo en formato Q5.19 (valor $=$ entero$/2^{19}$).
+
+Volcado del osciloscopio: \cmd{CC | 1024 x 5 bytes | XOR}, con 5 bytes por muestra: $i_L$ (16 bits), $v_C$ (16 bits) y compuerta (1 byte). El tiempo de la muestra $k$ es $(k-128)\cdot\mathrm{decim}\cdot 160$~ns, con $t=0$ en el disparo.
+
+\subsection{Registros}\label{sec:regs}
+
+\begin{center}
+\begin{tabular}{clp{8.5cm}}
+\toprule
+Dir. & Nombre & Contenido \\
+\midrule
+0 & CTRL & bit0 run, bit1 stream, bit2 compuerta externa, bit3 reset de estados \\
+1 & DUTY & ciclos de reloj en alto (0 a PWM\_PERIOD) \\
+2 & VIN & Q5.19 con signo \\
+3 & KL & $\Delta t/L$, Q0.24 \\
+4 & KR & $\Delta t\, r_L/L$, Q0.24 \\
+5 & KC & $\Delta t/C$, Q0.24 \\
+6 & KG & $\Delta t/(RC)$, Q0.24 \\
+7 & STREAM\_PERIOD & unidades de 10~$\mu$s \\
+8 & PWM\_PERIOD & ciclos de reloj, múltiplo de 16 (por defecto 1008) \\
+9 & CAP\_DECIM & ventanas de 160~ns entre muestras del osciloscopio \\
+10 & CAP\_CTRL & bit0 armar, bit1 esperar evento, bit2 volcar al terminar \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Pines usados}
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Señal & Pin \\
+\midrule
+Reloj 100 MHz & W5 \\
+UART RX (entrada de la FPGA) & B18 \\
+UART TX (salida de la FPGA) & A18 \\
+Compuerta externa (Pmod JA, pin 1) & J1 \\
+LED 0, 1, 2 (compuerta, run, stream) & U16, E19, U19 \\
+Display, segmentos CA a CG & W7, W6, U8, V8, U5, V5, U7 \\
+Display, punto decimal & V7 \\
+Display, ánodos AN0 a AN3 & U2, U4, V4, W4 \\
+Pmod JB1 a JB4 (compuerta, $i_L$, $v_C$ CA, sync) & A14, A16, B15, B16 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Archivos del proyecto}
+
+Todos están en el proyecto de Claude \emph{FPGA Basys 3}, carpeta \cmd{buck-hil/}.
+
+\begin{center}
+\begin{tabularx}{\textwidth}{llY}
+\toprule
+Archivo & Dónde & Para qué \\
+\midrule
+\cmd{buck_hil.v}, \cmd{buck_hil.xdc} & \cmd{v3/} & Diseño actual (UART, modelo, display, osciloscopio, Pmod JB) \\
+\cmd{scope.py}, \cmd{hold.py} & \cmd{v3/} & Osciloscopio interno y control en vivo \\
+\cmd{hil.py} & \cmd{v2/} & Barrido de promedios \\
+\cmd{comparar_hil.m} & \cmd{v3/} & Comparación PLECS / HIL / osciloscopio \\
+\cmd{pruebas.md} & \cmd{v3/} & Tabla de pruebas T1--T11 con comandos \\
+\cmd{buck_model.py} & raíz & Modelo bit-exacto de referencia \\
+\cmd{notas.md} & raíz & Notas técnicas \\
+\cmd{guia_inicio.tex} & raíz & Este documento \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Versiones}
+
+\textbf{v1:} UART y telemetría. \textbf{v2:} display de 7 segmentos y osciloscopio interno (validado en hardware: display 4.950~V, rizo medido de 0.620~A y 8.8~mV). \textbf{v3:} salidas Pmod JB para osciloscopio real (probada con las puntas en las tres señales).
+
+%=====================================================================
+\section{Estado y siguientes pasos}
+
+\textbf{Limitaciones conocidas.}
+\begin{itemize}[nosep]
+  \item El Verilog no se simuló con un simulador (no se instaló Verilator ni Icarus); se validó con el modelo bit-exacto en Python y en el hardware.
+  \item Interruptor y diodo ideales; sin caída de voltaje ni $R_{on}$.
+  \item La captura interna tiene 1~mV de resolución, por lo que el rizo de $v_C$ se ve escalonado.
+  \item Las salidas sigma-delta del Pmod JB necesitan filtrado. El pico a pico de $i_L$ medido queda $\approx 15$\,\% por debajo del real.
+\end{itemize}
+
+\textbf{Siguientes pasos posibles.}
+\begin{itemize}[nosep]
+  \item \textbf{Pmod R2R de 8 bits:} una señal analógica por puerto (JB para $i_L$, JA para el rizo de $v_C$, JC para la compuerta). Habría que reasignar los pines y sacar códigos de 8 bits en vez de sigma-delta. El Pmod DA2 es demasiado lento (asentamiento de $\approx 8\,\mu$s) para un rizo de 99~kHz.
+  \item Interruptores de la placa para cambiar $R$, $L$ y $C$ en vivo.
+  \item \textbf{Microcontrolador:} conectar su salida PWM a J1 (3.3~V, GND común) y escribir el bit 2 del registro CTRL.
+  \item Pérdidas: caída del diodo y $R_{on}$ del interruptor.
+  \item UART más rápida (921600 baudios) para volcar el osciloscopio en menos tiempo.
+  \item Control en lazo cerrado.
+\end{itemize}
+
+\end{document}
